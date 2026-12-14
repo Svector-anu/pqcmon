@@ -1,6 +1,5 @@
 # pqcmon
 
-[![ci](https://github.com/Svector-anu/pqcmon/actions/workflows/ci.yml/badge.svg)](https://github.com/Svector-anu/pqcmon/actions/workflows/ci.yml)
 [![license: mit](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![python: 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 
