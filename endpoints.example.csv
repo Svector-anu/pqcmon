@@ -1,0 +1,5 @@
+kind,host,port,label
+tls,cloudflare.com,443,known PQ-ready edge
+tls,www.ietf.org,443,
+tls,ftp.gnu.org,443,known classical-only
+ssh,github.com,22,offers ML-KEM
