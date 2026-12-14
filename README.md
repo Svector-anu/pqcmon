@@ -1,5 +1,9 @@
 # pqcmon
 
+[![ci](https://github.com/Svector-anu/pqcmon/actions/workflows/ci.yml/badge.svg)](https://github.com/Svector-anu/pqcmon/actions/workflows/ci.yml)
+[![license: mit](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![python: 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+
 a scheduled monitor that checks your domains and ssh hosts for post-quantum key
 exchange, keeps the history, and tells you the exact config line to change.
 
@@ -168,9 +172,9 @@ not built, in rough order of value:
   runs on. covering an estate means running it on each host and collecting the
   results, which needs an agent or a push over ssh. the single-host case is the
   useful half, but it is not the whole problem.
-- **ci.** the suite is fast and needs no network, so a workflow is a few lines.
-  not added yet because github actions billing is at zero on this account and
-  every run would fail at startup.
+- **a linter.** style is held by hand: there is no ruff or black config, so
+  nothing stops the next change being formatted against the grain. ci runs the
+  tests only.
 - **read the origin from the cdn api.** attaching an origin is manual. the
   cloudflare and fastly apis can report the configured origin and the
   edge-to-origin tls mode directly, which would close the gap properly rather

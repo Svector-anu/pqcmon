@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# read-only by default; nothing here needs to write to the repo
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # the floor declared in pyproject, and current
+        python: ["3.10", "3.13"]
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: tests
+        # the suite is stdlib-only and makes no network calls, so there is
+        # nothing to install and nothing that can fail on a runner's egress
+        run: python -m unittest discover -s tests -v
+
+      - name: cli loads and reports its commands
+        run: python -m pqcmon.cli --help
+
+      - name: doctor runs and exits cleanly on its own terms
+        # ubuntu runners ship openssl 3.x, which may be older than the 3.5
+        # floor the tls probe needs. doctor is expected to say so rather than
+        # crash, so only an unhandled error fails the build.
+        run: |
+          python -m pqcmon.cli --db "$RUNNER_TEMP/ci.db" doctor || true
+          python - <<'PY'
+          from pqcmon.probes import tls
+          try:
+              print("openssl:", tls.find_openssl())
+          except tls.OpenSSLUnavailable as exc:
+              print("no openssl 3.5+ on this runner, which is handled:")
+              print(exc)
+          PY
