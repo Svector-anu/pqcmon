@@ -59,11 +59,15 @@ ROW = """<tr>
 
 def render(conn) -> str:
     rows = db.latest_observations(conn)
+    with_origin = {e["origin_of"] for e in db.active_endpoints(conn) if e["origin_of"]}
     counts = {classify.PQ: 0, classify.CLASSICAL: 0, classify.ERROR: 0}
     body = []
     for r in rows:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
-        fix = fixes.fix_for(r["kind"], r["status"], r["group_name"], r["detail"])
+        fix = fixes.fix_for(
+            r["kind"], r["status"], r["group_name"], r["detail"],
+            cdn=r["cdn"], has_origin=r["endpoint_id"] in with_origin,
+        )
         label = (
             f'<br><span class="muted">{html.escape(r["label"])}</span>'
             if r["label"]

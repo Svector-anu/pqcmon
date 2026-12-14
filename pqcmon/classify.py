@@ -48,8 +48,32 @@ SSH_LEGACY_PQ_KEX = {
 }
 
 
+# Post-quantum signature algorithms (FIPS 204 / 205 and the hybrids around
+# them). Essentially nothing on the public web uses these yet, which is exactly
+# why a signature finding must not be folded into the key-exchange verdict: it
+# would turn every endpoint red for a gap nobody can currently close.
+PQ_SIGNATURE_ALGS = {
+    "mldsa44", "mldsa65", "mldsa87",
+    "ml-dsa-44", "ml-dsa-65", "ml-dsa-87",
+    "slhdsa", "slh-dsa",
+    "falcon512", "falcon1024",
+    "ecdsa_p256_mldsa44", "ed25519_mldsa44",
+}
+
+
 def normalise(group: str) -> str:
     return (group or "").strip().lower()
+
+
+def classify_signature(sig_alg: str | None) -> str:
+    """PQ or CLASSICAL for a handshake signature algorithm.
+
+    Reported alongside the key exchange verdict, never merged into it.
+    """
+    s = normalise(sig_alg or "")
+    if not s:
+        return ERROR
+    return PQ if s in PQ_SIGNATURE_ALGS else CLASSICAL
 
 
 def classify_tls_group(group: str) -> str:

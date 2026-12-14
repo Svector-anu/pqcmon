@@ -7,7 +7,8 @@ import csv
 import sys
 from pathlib import Path
 
-from . import classify, db, diff, fixes, notify, scan, web
+from . import classify, db, diff, export, fixes, notify, scan, web
+from .probes import sshclient
 from .probes import tls as tls_probe
 
 STATUS_LABEL = {"pq": "PQ ", "classical": "GAP", "error": "ERR"}
@@ -104,13 +105,18 @@ def cmd_scan(args, conn) -> int:
 
 def _print_scan(conn, scan_id: int, show_fixes: bool = False) -> None:
     rows = db.scan_observations(conn, scan_id)
+    with_origin = {e["origin_of"] for e in db.active_endpoints(conn) if e["origin_of"]}
     width = max((len(f"{r['kind']}://{r['host']}:{r['port']}") for r in rows), default=20)
     gaps = []
     for r in rows:
         target = f"{r['kind']}://{r['host']}:{r['port']}"
         group = r["group_name"] or r["error"] or "-"
-        print(f"  {STATUS_LABEL[r['status']]}  {target:<{width}}  {group}")
-        fix = fixes.fix_for(r["kind"], r["status"], r["group_name"], r["detail"])
+        edge = f"  [{r['cdn']}]" if r["cdn"] else ""
+        print(f"  {STATUS_LABEL[r['status']]}  {target:<{width}}  {group}{edge}")
+        fix = fixes.fix_for(
+            r["kind"], r["status"], r["group_name"], r["detail"],
+            cdn=r["cdn"], has_origin=r["endpoint_id"] in with_origin,
+        )
         if fix:
             gaps.append((target, fix))
     counts = {}
@@ -142,17 +148,26 @@ def cmd_status(args, conn) -> int:
     if not rows:
         print("no scans yet. run: pqcmon scan")
         return 1
+    with_origin = {e["origin_of"] for e in db.active_endpoints(conn) if e["origin_of"]}
     width = max(len(f"{r['kind']}://{r['host']}:{r['port']}") for r in rows)
     for r in rows:
         target = f"{r['kind']}://{r['host']}:{r['port']}"
         group = r["group_name"] or r["error"] or "-"
-        print(f"  {STATUS_LABEL[r['status']]}  {target:<{width}}  {group}")
+        edge = f"  [{r['cdn']}]" if r["cdn"] else ""
+        print(f"  {STATUS_LABEL[r['status']]}  {target:<{width}}  {group}{edge}")
         if r["detail"]:
             print(f"       {' ' * width}  {r['detail']}")
+        if r["sig_alg"]:
+            sig_status = classify.classify_signature(r["sig_alg"])
+            note = "" if sig_status == classify.PQ else "  (classical, informational)"
+            print(f"       {' ' * width}  signature: {r['sig_alg']}{note}")
     if args.fixes:
         seen = set()
         for r in rows:
-            fix = fixes.fix_for(r["kind"], r["status"], r["group_name"], r["detail"])
+            fix = fixes.fix_for(
+                r["kind"], r["status"], r["group_name"], r["detail"],
+                cdn=r["cdn"], has_origin=r["endpoint_id"] in with_origin,
+            )
             if not fix or fix.code in seen:
                 continue
             seen.add(fix.code)
@@ -175,6 +190,123 @@ def cmd_history(args, conn) -> int:
     for obs in db.history(conn, row["id"], limit=args.limit):
         group = obs["group_name"] or obs["error"] or "-"
         print(f"  {obs['observed_at']}  {STATUS_LABEL[obs['status']]}  {group}")
+    return 0
+
+
+def cmd_verify(args, conn) -> int:
+    """Re-probe one endpoint now and say whether a fix actually landed."""
+    ep = db.find_endpoint(conn, args.host, args.kind)
+    if ep is None:
+        print(f"not tracking {args.host!r}", file=sys.stderr)
+        return 1
+
+    previous = db.history(conn, ep["id"], limit=1)
+    before = previous[0] if previous else None
+    target = f"{ep['kind']}://{ep['host']}:{ep['port']}"
+
+    probe = scan.DEFAULT_PROBES[ep["kind"]]
+    print(f"probing {target} ...")
+    outcome = probe(ep["host"], ep["port"])
+
+    # Recorded as a scan of its own so the history stays continuous and a
+    # verified fix is visible later as the moment things changed.
+    scan_id = db.start_scan(conn)
+    db.record(
+        conn, scan_id, ep["id"], outcome.status,
+        group_name=outcome.group, offered=outcome.offered,
+        detail=outcome.detail, error=outcome.error,
+        sig_alg=outcome.sig_alg, cdn=outcome.cdn,
+    )
+    db.finish_scan(conn, scan_id)
+
+    now = outcome.group or outcome.error or "-"
+    if before is None:
+        print(f"  {STATUS_LABEL[outcome.status]}  {target}  {now}")
+        print("  no earlier observation to compare against")
+        return 0 if outcome.status == classify.PQ else 1
+
+    was = before["group_name"] or before["error"] or "-"
+    print(f"  before  {STATUS_LABEL[before['status']]}  {was}")
+    print(f"  now     {STATUS_LABEL[outcome.status]}  {now}")
+
+    # Being post-quantum is the pass condition, whether or not it changed.
+    # Checking "unchanged" first would report an already-ready endpoint as a
+    # failed fix.
+    if outcome.status == classify.PQ:
+        if before["status"] == classify.PQ:
+            print("\n  already post-quantum, unchanged.")
+        else:
+            print("\n  fix confirmed: this endpoint now negotiates a post-quantum group.")
+        return 0
+
+    if before["status"] == outcome.status and was == now:
+        print("\n  unchanged. the fix has not taken effect.")
+        fix = fixes.fix_for(ep["kind"], outcome.status, outcome.group, outcome.detail)
+        if fix:
+            print(f"  still: {fix.title} [{fix.code}]")
+            print(f"  verify by hand: {fix.verify.replace('HOST', ep['host'])}")
+        return 1
+
+    print("\n  changed, but still not post-quantum.")
+    return 1
+
+
+def cmd_origin(args, conn) -> int:
+    """Attach the origin behind a CDN so it gets scanned too."""
+    edge = db.find_endpoint(conn, args.host, "tls")
+    if edge is None:
+        print(f"not tracking tls endpoint {args.host!r}", file=sys.stderr)
+        return 1
+    try:
+        kind, host, port = parse_target(args.origin)
+    except ValueError as exc:
+        print(f"bad origin {args.origin!r}: {exc}", file=sys.stderr)
+        return 1
+    db.add_endpoint(
+        conn, kind, host, port,
+        label=f"origin of {edge['host']}", origin_of=edge["id"],
+    )
+    print(f"tracking {kind}://{host}:{port} as the origin behind {edge['host']}")
+    return 0
+
+
+def cmd_client(args, conn) -> int:
+    """Survey this machine's SSH client preferences."""
+    result = sshclient.survey(args.host)
+    if result.error:
+        print(f"  ERR  {result.error}", file=sys.stderr)
+        return 1
+
+    print(f"  {STATUS_LABEL[result.status]}  ssh client on this machine")
+    print(f"       first choice: {result.first_choice}")
+    print(f"       supports ML-KEM: {'yes' if result.supports_pq else 'no'}")
+    print(f"       offers it for {args.host}: {'yes' if result.offers_pq else 'no'}")
+
+    if result.status == classify.PQ:
+        print("\n  this client prefers a post-quantum exchange.")
+        return 0
+
+    if result.supports_pq:
+        print(
+            "\n  this client can do ML-KEM but does not ask for it first, so "
+            "sessions\n  from here are classical even against a ready server."
+        )
+    else:
+        print("\n  this client cannot do ML-KEM at all. upgrade OpenSSH first.")
+    fix = fixes.ALL_FIXES["ssh-client-prefers-classical"]
+    for line in fix.config.splitlines():
+        print(f"    {line}")
+    return 1
+
+
+def cmd_export(args, conn) -> int:
+    text = export.to_json(conn) if args.format == "json" else export.to_csv(conn)
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        print(f"wrote {args.out}")
+    else:
+        print(text, end="" if args.format == "csv" else "\n")
     return 0
 
 
@@ -237,6 +369,26 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("host")
     h.add_argument("--limit", type=int, default=20)
     h.set_defaults(func=cmd_history)
+
+    v = sub.add_parser("verify", help="re-probe one endpoint and say if a fix landed")
+    v.add_argument("host")
+    v.add_argument("--kind", choices=("tls", "ssh"), default=None)
+    v.set_defaults(func=cmd_verify)
+
+    o = sub.add_parser("origin", help="attach the origin behind a CDN-fronted endpoint")
+    o.add_argument("host", help="the edge host already tracked")
+    o.add_argument("origin", help="origin.example.com, or host:port")
+    o.set_defaults(func=cmd_origin)
+
+    c = sub.add_parser("client", help="survey this machine's ssh client preferences")
+    c.add_argument("--host", default="example.com",
+                   help="which Host block to resolve against (no connection is made)")
+    c.set_defaults(func=cmd_client)
+
+    e = sub.add_parser("export", help="write the latest results as json or csv")
+    e.add_argument("--format", choices=("json", "csv"), default="json")
+    e.add_argument("--out", default=None, help="write to a file instead of stdout")
+    e.set_defaults(func=cmd_export)
 
     sub.add_parser("doctor", help="check that the probes can run").set_defaults(func=cmd_doctor)
 

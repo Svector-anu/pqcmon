@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS endpoints (
     label     TEXT,
     added_at  TEXT NOT NULL,
     active    INTEGER NOT NULL DEFAULT 1,
+    origin_of INTEGER REFERENCES endpoints(id) ON DELETE CASCADE,
     UNIQUE (kind, host, port)
 );
 
@@ -40,7 +41,9 @@ CREATE TABLE IF NOT EXISTS observations (
     group_name  TEXT,
     offered     TEXT,
     detail      TEXT,
-    error       TEXT
+    error       TEXT,
+    sig_alg     TEXT,
+    cdn         TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_obs_endpoint ON observations (endpoint_id, id DESC);
@@ -50,6 +53,24 @@ CREATE INDEX IF NOT EXISTS idx_obs_scan ON observations (scan_id);
 
 def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# Columns added after the first release. CREATE TABLE IF NOT EXISTS will not
+# add a column to a table that already exists, so an existing database has to
+# be widened explicitly or every query against it fails.
+ADDED_COLUMNS = (
+    ("endpoints", "origin_of", "INTEGER REFERENCES endpoints(id)"),
+    ("observations", "sig_alg", "TEXT"),
+    ("observations", "cdn", "TEXT"),
+)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for table, column, decl in ADDED_COLUMNS:
+        existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+    conn.commit()
 
 
 def connect(path: Path | str | None = None) -> sqlite3.Connection:
@@ -66,6 +87,7 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
 
 
@@ -75,6 +97,7 @@ def add_endpoint(
     host: str,
     port: int | None = None,
     label: str | None = None,
+    origin_of: int | None = None,
 ) -> int:
     """Add an endpoint, or return the existing id if it is already tracked."""
     if kind not in ("tls", "ssh"):
@@ -82,18 +105,45 @@ def add_endpoint(
     if port is None:
         port = 443 if kind == "tls" else 22
     cur = conn.execute(
-        "INSERT OR IGNORE INTO endpoints (kind, host, port, label, added_at) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (kind, host, port, label, utcnow()),
+        "INSERT OR IGNORE INTO endpoints (kind, host, port, label, added_at, origin_of) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (kind, host, port, label, utcnow(), origin_of),
     )
     conn.commit()
-    if cur.lastrowid:
+    if cur.rowcount:
         return cur.lastrowid
+    # Already tracked. INSERT OR IGNORE threw away everything but the key, so
+    # an origin link passed here would be silently lost: apply it explicitly.
     row = conn.execute(
         "SELECT id FROM endpoints WHERE kind = ? AND host = ? AND port = ?",
         (kind, host, port),
     ).fetchone()
+    if origin_of is not None:
+        conn.execute(
+            "UPDATE endpoints SET origin_of = ?, label = COALESCE(label, ?) WHERE id = ?",
+            (origin_of, label, row["id"]),
+        )
+        conn.commit()
     return row["id"]
+
+
+def find_endpoint(
+    conn: sqlite3.Connection, host: str, kind: str | None = None
+) -> sqlite3.Row | None:
+    if kind:
+        return conn.execute(
+            "SELECT * FROM endpoints WHERE host = ? AND kind = ? ORDER BY id LIMIT 1",
+            (host, kind),
+        ).fetchone()
+    return conn.execute(
+        "SELECT * FROM endpoints WHERE host = ? ORDER BY id LIMIT 1", (host,)
+    ).fetchone()
+
+
+def origins_of(conn: sqlite3.Connection, endpoint_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM endpoints WHERE origin_of = ?", (endpoint_id,)
+    ).fetchall()
 
 
 def active_endpoints(conn: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -122,12 +172,16 @@ def record(
     offered: str | None = None,
     detail: str | None = None,
     error: str | None = None,
+    sig_alg: str | None = None,
+    cdn: str | None = None,
 ) -> int:
     cur = conn.execute(
         "INSERT INTO observations "
-        "(scan_id, endpoint_id, observed_at, status, group_name, offered, detail, error) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (scan_id, endpoint_id, utcnow(), status, group_name, offered, detail, error),
+        "(scan_id, endpoint_id, observed_at, status, group_name, offered, detail, "
+        " error, sig_alg, cdn) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (scan_id, endpoint_id, utcnow(), status, group_name, offered, detail,
+         error, sig_alg, cdn),
     )
     conn.commit()
     return cur.lastrowid
@@ -137,8 +191,9 @@ def latest_observations(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """The most recent observation for every active endpoint."""
     return conn.execute(
         """
-        SELECT e.id AS endpoint_id, e.kind, e.host, e.port, e.label,
-               o.status, o.group_name, o.offered, o.detail, o.error, o.observed_at
+        SELECT e.id AS endpoint_id, e.kind, e.host, e.port, e.label, e.origin_of,
+               o.status, o.group_name, o.offered, o.detail, o.error, o.observed_at,
+               o.sig_alg, o.cdn
         FROM endpoints e
         JOIN observations o ON o.id = (
             SELECT id FROM observations

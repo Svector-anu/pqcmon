@@ -6,6 +6,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
+from . import cdn as cdn_detect
 from . import classify, db
 from .probes import ssh as ssh_probe
 from .probes import tls as tls_probe
@@ -18,11 +19,16 @@ class ProbeOutcome:
     offered: str | None
     detail: str | None
     error: str | None
+    sig_alg: str | None = None
+    cdn: str | None = None
 
 
 def _run_tls(host: str, port: int) -> ProbeOutcome:
     r = tls_probe.probe(host, port)
-    return ProbeOutcome(r.status, r.group, None, r.detail, r.error)
+    # Only asked once the handshake worked: there is nothing to attribute to an
+    # edge that did not answer.
+    edge = cdn_detect.detect(host, port) if r.status != classify.ERROR else None
+    return ProbeOutcome(r.status, r.group, None, r.detail, r.error, r.sig_alg, edge)
 
 
 def _run_ssh(host: str, port: int) -> ProbeOutcome:
@@ -77,6 +83,8 @@ def run_scan(
             offered=outcome.offered,
             detail=outcome.detail,
             error=outcome.error,
+            sig_alg=outcome.sig_alg,
+            cdn=outcome.cdn,
         )
 
     db.finish_scan(conn, scan_id)

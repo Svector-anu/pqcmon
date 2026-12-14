@@ -154,6 +154,32 @@ This is a fleet-wide client change, not a server change.""",
     verify="ssh -vv HOST 2>&1 | grep 'kex: algorithm'",
 )
 
+CDN_ORIGIN_UNCHECKED = Fix(
+    code="cdn-origin-unchecked",
+    title="Endpoint is behind a CDN and the origin has not been checked",
+    why=(
+        "The probe only reaches the edge. CDNs terminate TLS with a hybrid "
+        "group almost everywhere, so this endpoint reads as ready while the "
+        "edge-to-origin link may still be classical. That is the most likely "
+        "way for this report to be wrong in the direction that matters."
+    ),
+    config="""\
+The origin behind a CDN is not discoverable from outside, by design. Attach it
+by hand once and it is scanned from then on:
+
+    pqcmon origin HOST origin.internal.example
+    pqcmon origin HOST 203.0.113.10:443
+
+Then enforce post-quantum on the origin link at the CDN:
+
+    Cloudflare:  SSL/TLS > Overview, set the mode to Full (strict).
+    CloudFront:  OriginProtocolPolicy https-only, OriginSSLProtocols TLSv1.2.
+    Fastly:      enable TLS to the backend and pin a minimum version.
+
+The origin itself still needs the group configuration from tls-no-pq-group.""",
+    verify="pqcmon status | grep -A1 HOST",
+)
+
 ERROR_UNREACHABLE = Fix(
     code="endpoint-unreachable",
     title="Endpoint could not be probed",
@@ -176,12 +202,20 @@ ALL_FIXES = {
         SSH_NO_PQ,
         SSH_LEGACY_PQ,
         SSH_CLIENT_PREFERS_CLASSICAL,
+        CDN_ORIGIN_UNCHECKED,
         ERROR_UNREACHABLE,
     )
 }
 
 
-def fix_for(kind: str, status: str, group: str | None, detail: str | None) -> Fix | None:
+def fix_for(
+    kind: str,
+    status: str,
+    group: str | None,
+    detail: str | None,
+    cdn: str | None = None,
+    has_origin: bool = False,
+) -> Fix | None:
     """Pick the remediation note for one observation. None means no gap."""
     detail = detail or ""
 
@@ -195,6 +229,10 @@ def fix_for(kind: str, status: str, group: str | None, detail: str | None) -> Fi
             return TLS_NO_PQ
         if group and classify.is_stale_tls_draft(group):
             return TLS_STALE_DRAFT
+        # A passing edge in front of an unexamined origin is a real gap, and
+        # is only reported once the key exchange itself is clean.
+        if cdn and not has_origin:
+            return CDN_ORIGIN_UNCHECKED
         return None
 
     if kind == "ssh":

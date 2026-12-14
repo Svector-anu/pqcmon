@@ -45,6 +45,7 @@ MIN_VERSION = (3, 5)
 _NEGOTIATED = re.compile(r"^Negotiated TLS1\.3 group:\s*(\S+)", re.M)
 _PEER_TEMP = re.compile(r"^Peer Temp Key:\s*([^,\n]+)", re.M)
 _PROTOCOL = re.compile(r"^Protocol\s*:\s*(\S+)", re.M)
+_SIG_TYPE = re.compile(r"^Peer signature type:\s*(\S+)", re.M)
 _VERSION = re.compile(r"^OpenSSL\s+(\d+)\.(\d+)")
 
 
@@ -54,6 +55,7 @@ class TlsResult:
     group: str | None = None
     detail: str | None = None
     error: str | None = None
+    sig_alg: str | None = None
 
 
 class OpenSSLUnavailable(RuntimeError):
@@ -98,6 +100,8 @@ def parse_tls_output(stdout: str) -> TlsResult:
     negotiated = _NEGOTIATED.search(stdout)
     peer_temp = _PEER_TEMP.search(stdout)
     protocol = _PROTOCOL.search(stdout)
+    sig_m = _SIG_TYPE.search(stdout)
+    sig_alg = sig_m.group(1).strip() if sig_m else None
 
     group = None
     if negotiated:
@@ -116,19 +120,21 @@ def parse_tls_output(stdout: str) -> TlsResult:
             status=classify.CLASSICAL,
             group=group,
             detail=f"{version}; no TLS 1.3, so no PQ key exchange is possible",
+            sig_alg=sig_alg,
         )
 
     if not group:
         return TlsResult(
             status=classify.ERROR,
             error="handshake produced no key exchange group",
+            sig_alg=sig_alg,
         )
 
     status = classify.classify_tls_group(group)
     detail = version
     if classify.is_stale_tls_draft(group):
         detail = f"{detail or ''} (pre-standard Kyber draft, not FIPS 203 ML-KEM)".strip()
-    return TlsResult(status=status, group=group, detail=detail)
+    return TlsResult(status=status, group=group, detail=detail, sig_alg=sig_alg)
 
 
 def probe(host: str, port: int = 443, timeout: int = 15, binary: str | None = None) -> TlsResult:
