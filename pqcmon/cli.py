@@ -88,11 +88,17 @@ def cmd_scan(args, conn) -> int:
             print(f"  {marker:<10} {c.describe()}")
 
     if regressed and not args.no_alert:
-        if notify.send_regression_alert(regressed):
-            print(f"\nalert sent for {len(regressed)} regression(s)")
-        else:
-            print("\nregressions found but email alerting is not configured "
-                  "(set PQCMON_SMTP_HOST and PQCMON_ALERT_TO)")
+        # A mail failure must not change the outcome of the scan. The results
+        # are already stored, and the exit code is what a cron job keys on.
+        try:
+            if notify.send_regression_alert(regressed):
+                print(f"\nalert sent for {len(regressed)} regression(s)")
+            else:
+                print("\nregressions found but email alerting is not configured "
+                      "(set PQCMON_SMTP_HOST and PQCMON_ALERT_TO)")
+        except Exception as exc:
+            print(f"\nregressions found but the alert could not be sent: {exc}",
+                  file=sys.stderr)
     return 2 if regressed else 0
 
 
