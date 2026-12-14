@@ -1,6 +1,6 @@
 # pqcmon
 
-A scheduled monitor that checks your domains and SSH hosts for post-quantum key
+a scheduled monitor that checks your domains and ssh hosts for post-quantum key
 exchange, keeps the history, and tells you the exact config line to change.
 
 ```
@@ -12,28 +12,28 @@ exchange, keeps the history, and tells you the exact config line to change.
 7 post-quantum, 3 classical, 0 error
 ```
 
-## What it does
+## what it does
 
-- Tracks TLS and SSH endpoints, added one at a time or imported from CSV.
-- Probes each one and records the key exchange group it actually negotiates.
-- Flags anything that does not offer a post-quantum group.
-- Gives a per-finding fix note with the real config directive and a command to
+- tracks tls and ssh endpoints, added one at a time or imported from csv.
+- probes each one and records the key exchange group it actually negotiates.
+- flags anything that does not offer a post-quantum group.
+- gives a per-finding fix note with the real config directive and a command to
   verify the fix.
-- Keeps every scan in SQLite, diffs consecutive scans, and emails when an
+- keeps every scan in sqlite, diffs consecutive scans, and emails when an
   endpoint regresses from post-quantum back to classical.
-- Serves a single page showing the latest result per endpoint.
+- serves a single page showing the latest result per endpoint.
 
-## Requirements
+## requirements
 
-- Python 3.10+. No third-party packages.
-- **OpenSSL 3.5 or newer.** Older builds cannot offer ML-KEM, and would report
-  every endpoint as classical. On macOS `/usr/bin/openssl` is LibreSSL and is
+- python 3.10+. no third-party packages.
+- **openssl 3.5 or newer.** older builds cannot offer ml-kem, and would report
+  every endpoint as classical. on macos `/usr/bin/openssl` is libressl and is
   deliberately skipped; install a real one with `brew install openssl@3`.
-- OpenSSH client for the SSH probe.
+- openssh client for the ssh probe.
 
-Check all of this with `pqcmon doctor`.
+check all of this with `pqcmon doctor`.
 
-## Running it
+## running it
 
 ```bash
 cd pqc-monitor
@@ -47,10 +47,10 @@ python3 -m pqcmon.cli history github.com
 python3 -m pqcmon.cli serve                        # http://127.0.0.1:8765
 ```
 
-Targets are `host`, `tls:host:port`, or `ssh:host:port`. A bare host is TLS on
-443. The database lives at `~/.pqcmon/pqcmon.db` unless you pass `--db`.
+targets are `host`, `tls:host:port`, or `ssh:host:port`. a bare host is tls on
+443. the database lives at `~/.pqcmon/pqcmon.db` unless you pass `--db`.
 
-### On a schedule
+### on a schedule
 
 `scan` exits **2** when something regressed, **0** otherwise, so cron can act on it:
 
@@ -58,9 +58,9 @@ Targets are `host`, `tls:host:port`, or `ssh:host:port`. A bare host is TLS on
 17 * * * * cd /srv/pqc-monitor && /usr/bin/python3 -m pqcmon.cli scan >> /var/log/pqcmon.log 2>&1
 ```
 
-### Email alerts
+### email alerts
 
-Configured through the environment, so no credential is ever stored:
+configured through the environment, so no credential is ever stored:
 
 ```bash
 export PQCMON_SMTP_HOST=smtp.example.com
@@ -70,69 +70,69 @@ export PQCMON_SMTP_PASSWORD=...
 export PQCMON_ALERT_TO=ops@example.com
 ```
 
-If the host or recipient is unset, alerting is off and scans still run.
+if the host or recipient is unset, alerting is off and scans still run.
 
-## Tests
+## tests
 
 ```bash
 python3 -m unittest discover -s tests
 ```
 
-23 tests. The parser tests use output captured from live endpoints; the flow
+23 tests. the parser tests use output captured from live endpoints; the flow
 tests use fake probes, so the suite needs no network.
 
-## Two things that make this different from a TLS scanner
+## two things that make this different from a tls scanner
 
-**SSH verdicts come from what the server offers, not what got negotiated.**
-Measured on OpenSSH 10.3p1 with no `KexAlgorithms` configured anywhere, the
+**ssh verdicts come from what the server offers, not what got negotiated.**
+measured on openssh 10.3p1 with no `KexAlgorithms` configured anywhere, the
 client's own proposal starts `ecdh-sha2-nistp256,mlkem768x25519-sha256,...`.
-Because negotiation picks the client's first acceptable entry, probing
+because negotiation picks the client's first acceptable entry, probing
 github.com negotiates a classical algorithm even though the server advertises
-`mlkem768x25519-sha256` at the head of its list. A tool built on the negotiated
-value reports GitHub as not ready. It is ready. So the probe reads the server's
-KEXINIT proposal, and records the negotiated value separately — a server that
-offers ML-KEM while your clients never pick it is its own finding, with its own
+`mlkem768x25519-sha256` at the head of its list. a tool built on the negotiated
+value reports github as not ready. it is ready. so the probe reads the server's
+kexinit proposal, and records the negotiated value separately: a server that
+offers ml-kem while your clients never pick it is its own finding, with its own
 fix.
 
-**Classical TLS servers print a different line.** On OpenSSL 4.0.3 a server
+**classical tls servers print a different line.** on openssl 4.0.3 a server
 selecting a hybrid group prints `Negotiated TLS1.3 group: X25519MLKEM768` and
-no `Peer Temp Key` line; a server selecting classical ECDHE prints
-`Peer Temp Key: X25519, 253 bits` and no `Negotiated` line. A parser reading
-only the first form records every classical server as an error — that is,
+no `Peer Temp Key` line; a server selecting classical ecdhe prints
+`Peer Temp Key: X25519, 253 bits` and no `Negotiated` line. a parser reading
+only the first form records every classical server as an error, which is to say
 it silently fails to report the exact thing it exists to find.
 
-## On the premise
+## on the premise
 
-The brief this was built from cited eight links as evidence. Having read them:
+the brief this was built from cited eight links as evidence. having read them:
 
-- The two Hacker News threads are nearly empty — three comments and zero
-  comments. No one reports a breakage, names a version, or mentions paying for
+- the two hacker news threads are nearly empty: three comments and zero
+  comments. no one reports a breakage, names a version, or mentions paying for
   anything.
-- "What broke when I enabled PQC for Git and SSH" is a client-side JavaScript
+- "what broke when i enabled pqc for git and ssh" is a client-side javascript
   shell that renders nothing to a fetcher, so its content is unverified.
-- **kexdoctor already covers much of the MVP** — SSH, TLS, Git and VPN, with
-  "the exact command and the quoted source" per finding, Apache-2.0 and free.
-  It is local and one-off rather than scheduled.
-- The TLS scanners (arewepostquantum, siteforensic) are TLS-only, single-domain,
+- **kexdoctor already covers much of the mvp**: ssh, tls, git and vpn, with
+  "the exact command and the quoted source" per finding, apache-2.0 and free.
+  it is local and one-off rather than scheduled.
+- the tls scanners (arewepostquantum, siteforensic) are tls-only, single-domain,
   and keep no per-user history.
 
-So "nobody tells you the fix" is **not** the gap; kexdoctor does that well. The
+so "nobody tells you the fix" is **not** the gap; kexdoctor does that well. the
 gap that held up is **continuous monitoring**: none of the four tools takes your
-list, runs on a schedule, keeps history, diffs, or alerts on regression. That is
-what this is built around. Willingness to pay remains unevidenced.
+list, runs on a schedule, keeps history, diffs, or alerts on regression. that is
+what this is built around. willingness to pay remains unevidenced.
 
-## What is next
+## what is next
 
-Not built, in rough order of value:
+not built, in rough order of value:
 
-- **Verify a fix actually landed.** The fix notes ship a verify command but
-  nothing runs it. Re-probing an endpoint right after a change and confirming
+- **verify a fix actually landed.** the fix notes ship a verify command but
+  nothing runs it. re-probing an endpoint right after a change and confirming
   the group moved is the obvious next loop.
-- **Check the origin behind a CDN.** The probe only sees the edge, which is
+- **check the origin behind a cdn.** the probe only sees the edge, which is
   usually post-quantum already while the origin link is not.
-- **Client-side coverage.** `ssh-client-prefers-classical` is detectable only
+- **client-side coverage.** `ssh-client-prefers-classical` is detectable only
   from the probing host today; a fleet needs its clients surveyed too.
-- **Certificate signature algorithms.** This tool looks only at key exchange.
-  PQ signatures are the other half of the migration.
-- **Export.** JSON and CSV output for a compliance questionnaire, which is the
+- **certificate signature algorithms.** this tool looks only at key exchange.
+  pq signatures are the other half of the migration.
+- **export.** json and csv output for a compliance questionnaire, which is the
   stated reason these teams are looking at all.
